@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"fmt"
 	"log"
 	"net/url"
 	"os"
@@ -9,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nacos-group/nacos-sdk-go/clients"
-	"github.com/nacos-group/nacos-sdk-go/common/constant"
-	"github.com/nacos-group/nacos-sdk-go/vo"
+	"github.com/nacos-group/nacos-sdk-go/v2/clients"
+	"github.com/nacos-group/nacos-sdk-go/v2/common/constant"
+	"github.com/nacos-group/nacos-sdk-go/v2/vo"
 	"github.com/spf13/viper"
 )
 
@@ -88,6 +89,16 @@ func GetConfig() (*Conf, error) {
 func getConfigFromNacos() (string, error) {
 	server, port, namespace, user, pass, group, dataId := parseNacosDSN()
 
+	// v1 required a group; v2 otherwise silently chooses DEFAULT_GROUP.
+	if group == "" || dataId == "" {
+		return "", fmt.Errorf("Nacos group 和 dataId 不能为空")
+	}
+	// Keep the existing DSN's public namespace spelling while using the
+	// SDK v2 config client convention (empty namespace ID for public).
+	if namespace == "public" {
+		namespace = ""
+	}
+
 	serverConfigs := []constant.ServerConfig{
 		{
 			IpAddr: server,
@@ -105,20 +116,27 @@ func getConfigFromNacos() (string, error) {
 		CacheDir:            "./data/configCache",
 	}
 
-	configClient, err := clients.CreateConfigClient(map[string]interface{}{
-		"serverConfigs": serverConfigs,
-		"clientConfig":  clientConfig,
+	configClient, err := clients.NewConfigClient(vo.NacosClientParam{
+		ServerConfigs: serverConfigs,
+		ClientConfig:  &clientConfig,
 	})
 	if err != nil {
-		log.Fatal("初始化失败:", err)
+		return "", fmt.Errorf("初始化 Nacos 客户端失败: %w", err)
 	}
+
+	defer configClient.CloseClient()
 
 	content, err := configClient.GetConfig(vo.ConfigParam{
 		DataId: dataId,
 		Group:  group,
 	})
 	if err != nil {
-		log.Fatal("拉取配置失败:", err)
+		return "", fmt.Errorf("拉取 Nacos 配置失败: %w", err)
+	}
+	// A missing config may be returned as an empty string with no error.
+	// Do not let Viper silently create a zero-value configuration.
+	if strings.TrimSpace(content) == "" {
+		return "", fmt.Errorf("Nacos 配置为空或不存在: group=%s, dataId=%s", group, dataId)
 	}
 	return content, nil
 }
